@@ -16,6 +16,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback, Event
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.storage import Store
 from homeassistant.util.dt import start_of_local_day
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
@@ -62,6 +63,11 @@ from .e3dc_proxy import (
 from .battery_manager import E3DCBatteryManager, E3DCBattery, E3DCBatteryPack
 
 _LOGGER = logging.getLogger(__name__)
+
+# Persisted last energy counters of the powermeter guard, see
+# E3DCProxy.load_energy_counters.
+ENERGY_GUARD_STORAGE_VERSION: Final = 1
+ENERGY_GUARD_SAVE_DELAY: Final = 300
 _STAT_REFRESH_INTERVAL = 60
 _MEDIUM_REFRESH_INTERVAL = 60
 _SLOW_REFRESH_INTERVAL = 300
@@ -198,6 +204,11 @@ class E3DCCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         assert isinstance(config_entry.unique_id, str)
         self.uid: str = config_entry.unique_id
         self.proxy = E3DCProxy(hass, config_entry)
+        self._energy_store: Store[dict[str, Any]] = Store(
+            hass,
+            ENERGY_GUARD_STORAGE_VERSION,
+            f"{DOMAIN}.energy_guard.{config_entry.entry_id}",
+        )
         self._mydata: dict[str, Any] = {}
         self._sw_version: str = ""
         self._update_guard_powersettings: bool = False
@@ -1088,6 +1099,27 @@ class E3DCCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._mydata["manual-charge-active"] = request_data["active"]
         self._mydata["manual-charge-energy"] = request_data["energy"]
 
+    async def async_load_energy_guard(self) -> None:
+        """Restore the energy guard counters before the first refresh."""
+        try:
+            stored = await self._energy_store.async_load()
+        except HomeAssistantError as ex:
+            _LOGGER.warning("Could not load stored energy counters: %s", ex)
+            return
+        if not isinstance(stored, dict):
+            return
+        counters = stored.get("counters")
+        if isinstance(counters, dict):
+            self.proxy.load_energy_counters(counters)
+
+    def _energy_guard_data(self) -> dict[str, Any]:
+        """Return the energy guard counters in storage format."""
+        return {"counters": self.proxy.energy_counters()}
+
+    async def async_save_energy_guard(self) -> None:
+        """Persist the energy guard counters immediately."""
+        await self._energy_store.async_save(self._energy_guard_data())
+
     async def _load_and_process_powermeters_data(self) -> None:
         """Load and process additional sources to existing data."""
         try:
@@ -1100,6 +1132,11 @@ class E3DCCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         for key, value in request_data.items():
             self._mydata[key] = value
+
+        # Coalesced write; Home Assistant also flushes it on shutdown.
+        self._energy_store.async_delay_save(
+            self._energy_guard_data, ENERGY_GUARD_SAVE_DELAY
+        )
 
     async def _load_and_process_pvi_strings_data(self) -> None:
         """Load and process per-string PV DC metrics."""

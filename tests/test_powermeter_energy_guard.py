@@ -170,3 +170,52 @@ def test_single_poll_glitch_after_restart_never_reaches_total() -> None:
     result = _poll(proxy, NORMAL)
     assert result[f"{KEY}-total"] == pytest.approx(27_000_000.0)
     assert result[f"{KEY}-energy-l2"] == pytest.approx(9_000_000.0)
+
+
+def test_restored_counters_block_low_first_poll() -> None:
+    """With persisted counters, a too low first reading is no longer accepted."""
+    proxy = _make_proxy()
+    proxy.load_energy_counters(
+        {f"{KEY}-energy-{phase.lower()}": 9_000_000.0 for phase in PHASES}
+    )
+    result = _poll(proxy, {**NORMAL, "L2": 5_000.0})
+    assert result[f"{KEY}-total"] is None
+    assert result[f"{KEY}-energy-l2"] is None
+
+    result = _poll(proxy, NORMAL)
+    assert result[f"{KEY}-total"] == pytest.approx(27_000_000.0)
+
+
+def test_restored_unused_phase_is_available_immediately() -> None:
+    """A phase persisted as 0 does not need the confirmation polls again."""
+    proxy = _make_proxy()
+    proxy.load_energy_counters(
+        {
+            f"{KEY}-energy-l1": 9_000_000.0,
+            f"{KEY}-energy-l2": 2_000_000.0,
+            f"{KEY}-energy-l3": 0.0,
+        }
+    )
+    result = _poll(proxy, {"L1": 9_000_000.0, "L2": 2_000_000.0, "L3": 0.0})
+    assert result[f"{KEY}-total"] == pytest.approx(11_000_000.0)
+
+
+def test_load_energy_counters_skips_invalid_and_keeps_current() -> None:
+    """Invalid entries are ignored and values of the running session win."""
+    proxy = _make_proxy()
+    _poll(proxy, NORMAL)
+    proxy.load_energy_counters(
+        {
+            f"{KEY}-energy-l1": 1.0,
+            "other-energy-l1": "garbage",
+            "other-energy-l2": float("nan"),
+            "other-energy-l3": True,
+            "other-energy-l4": 42,
+        }
+    )
+    counters = proxy.energy_counters()
+    assert counters[f"{KEY}-energy-l1"] == pytest.approx(9_000_000.0)
+    assert counters["other-energy-l4"] == 42.0
+    assert "other-energy-l1" not in counters
+    assert "other-energy-l2" not in counters
+    assert "other-energy-l3" not in counters

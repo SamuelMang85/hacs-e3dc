@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from functools import wraps
 import logging
+import math
 from typing import Any
 from threading import Lock
 
@@ -764,6 +765,27 @@ class E3DCProxy:
         self._energy_drops[key] = 0
         self._energy_last[key] = value
         return value
+
+    def energy_counters(self) -> dict[str, float]:
+        """Return the last accepted energy counters, for persisting them."""
+        return dict(self._energy_last)
+
+    def load_energy_counters(self, counters: dict[str, Any]) -> None:
+        """Seed the energy guard with counters persisted before a restart.
+
+        Without them, the first poll after a restart has nothing to compare
+        with, so a too low reading that is not near zero would be accepted
+        and Home Assistant would book the whole counter again. Values already
+        seen in this run take precedence; invalid entries are skipped.
+        """
+        for key, value in counters.items():
+            if key in self._energy_last:
+                continue
+            if isinstance(value, bool) or not isinstance(value, int | float):
+                continue
+            if not math.isfinite(value):
+                continue
+            self._energy_last[key] = float(value)
 
     def _guard_phase_energy(self, key: str, value: float | None) -> float | None:
         """Guard one phase energy counter, including the first polls.

@@ -134,6 +134,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     coordinator: E3DCCoordinator = E3DCCoordinator(hass, entry)
     try:
+        await coordinator.async_load_energy_guard()
         await coordinator.async_connect()
         await coordinator.async_config_entry_first_refresh()
     except ConfigEntryAuthFailed:
@@ -158,6 +159,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload the config entry."""
     if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
-        hass.data[DOMAIN].pop(entry.unique_id)
+        coordinator: E3DCCoordinator = hass.data[DOMAIN].pop(entry.unique_id)
+        await coordinator.async_save_energy_guard()
 
     return unload_ok
